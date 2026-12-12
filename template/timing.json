@@ -9,7 +9,7 @@
     "owner": "DeepSeek"
   },
   "facts": {
-    "gates": 12
+    "gates": 13
   },
   "pace": {
     "minShot": 0.65,

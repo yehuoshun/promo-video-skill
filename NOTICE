@@ -3,3 +3,13 @@ Copyright 2026 yehuoshun
 
 This product includes software developed at
 https://github.com/yehuoshun/promo-video-skill
+
+Methodology acknowledgement
+---------------------------
+Frame-inspection criteria, repeated-failure handling, and beat-confidence
+handling were informed by fourzkw/dsh-drawai (MIT), studied at upstream commit
+41977720aec8c2574adb1fb004918d63bb5211b0:
+https://github.com/fourzkw/dsh-drawai
+
+The Python implementation in this repository is independent. Exact scope and
+provenance are recorded in docs/drawai借鉴记录.md.

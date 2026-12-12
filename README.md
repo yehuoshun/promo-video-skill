@@ -4,7 +4,7 @@
 
 - **谁在执行**：DeepSeek（本机 agent）为主，Cursor / Claude Code 也能跑
 - **跑在哪**：Windows 优先（PowerShell），Linux / macOS 兼容
-- **现在到哪了**：P6 完成——音画字三对齐（旁白、字幕、画面讲的是同一件事，且时间上对得上）由数据结构保证、由闸门兜底；十一道闸门仍收在一条 `scripts-win\verify.cmd` 里。P1 的 demo、P2 的八个效果组件、P3 的三道新闸门都在，从样帧到成片的每一步都有脚本能判真假
+- **现在到哪了**：P6 完成——音画字三对齐（旁白、字幕、画面讲的是同一件事，且时间上对得上）由数据结构保证、由闸门兜底；交付体检闸门收在一条 `scripts-win\verify.cmd` 里。P1 的 demo、P2 的八个效果组件、P3 的三道新闸门都在，从样帧到成片的每一步都有脚本能判真假
 
 ## 为什么有这个项目
 
@@ -42,13 +42,14 @@ scripts-win/           Windows 可跑的脚本（.cmd 包装 + .ps1 + .py）
   check_timing.py       分镜结构、时长底线、版式重复、layout 是否真注册过、时间轴连续性
   check_assets.py       素材宽度、比例、重名、中文文件名、疑似小图放大
   check_stills.py       静帧体检：相邻截图差值，抓「时间轴在走、画面不动」
+  check_frames.py/.cmd  连续帧体检：黑场/呆帧/单帧闪烁/空白/空画面/压边；退出码 3 是 SKIP（没跑），不是通过
   check_motion.py       段尾体检：相邻帧平均像素差，尾段/运动段中位数比 < 0.3 判 ERROR（**运动段 = 每段前 50%**，所以慢起手的段比值会被拉低；审图旁路工具，不进 verify：`check_motion.cmd <帧目录> --segments "A=540-629,B=630-719" --region x0,y0,x1,y1`；只声明部分段加 `--allow-partial`，漏掉的帧、段内缺帧、段边界给错、目录混了带编号的非主序列图、「比值算不出且尾段 <0.05」都判 ERROR；exit 2 = 参数或环境错；阈值参数越界——`--identical 0`、`--tail-ratio nan`、`--tail-frac 1`——直接 exit 2，别指望用参数把判据关掉；静帧目录 `out/stills` 直接传也行，多前缀静帧会按「同尺寸 + 每组稀疏 + 帧号集合相同或不相交」合并，但**每场景至少 2 个时间点**（只有 1 点时一对帧都比不了 → ERROR，不是通过），且 `--seg-frames` 与静帧目录互斥）
   stills.ps1/.cmd       批量截帧：读 timing.json，每个场景 35% / 85% 处 + 首尾帧 → out/stills/（check_stills 的输入）
   check_video.py        成片体检：分辨率、时长、码率（不依赖 ffmpeg）
   check_audio.py        混音体检：人声 vs 音乐电平差、响度、短静音
   check_sync.py         音画字对齐：字幕窗、句子是否越场景、音效是否踩拍
   probe.ps1/.cmd/.js    排版探针：headless Chrome 量 DOM，查文字被裁 / 图片变形 / 出画 / 缺字体
-  verify.ps1/.cmd       一键体检：目录/环境/时间轴/素材/离线素材/配乐/同步/静帧/排版/成片/编码 十一道闸门汇总成一张表，有 ERROR 就 exit 1
+  verify.ps1/.cmd       一键体检：目录/环境/时间轴/质量合同/素材/离线素材/配乐/同步/静帧/帧序列/排版/成片/编码 十三道闸门汇总成一张表（项目默认 12 道，编码仅 -Self），有 ERROR 就 exit 1
   render-offline.ps1/.cmd 离线渲染通道：外部渲染器（Manim / Blender / Synfig）出的帧统一成 public/offline/<片段名>/frame_0000.png + meta.json
   check_offline.py      第 11 道闸门（编号沿用方案文档；verify 清单里它是第 5 行「离线素材」）。离线素材体检：帧号连续、尺寸与 meta 严格一致、出图宽高都 ≥ 显示尺寸的 2 倍（`--min-size-ratio` 可调，`--min-width-ratio` 是旧名）、体积上限、license/source 非空（没有 public/offline 就 SKIP）
   fix-encoding.ps1/.cmd 编码规整：.ps1 补 BOM + CRLF、.cmd 转 CRLF、其余 LF（-Check 只查不改）
@@ -68,7 +69,7 @@ examples/               77 个文件、约 7.2 MB：一个完整实例工程 + �
   card.html             1920×1080 样张，换配色只改 3 个 CSS 变量
   bad.html              故意做错的样张（拉伸图 / 裁字 / 出画 / 缺字体），用来验证探针真的会 fail
   timing.example.json   52 秒 / 60fps / 14 场景的示例分镜（含两段快切蒙太奇）
-docs/                  给人看的：借鉴清单、踩坑记录、效果扩容方案、样帧（截图存 WebP，q90）
+docs/                  给人看的：借鉴清单、DrawAI 借鉴记录（含精确时间/commit/行号）、踩坑记录、效果扩容方案、样帧（截图存 WebP，q90）
   pilot/                实拍记录：需求确认单、复盘（闸门在真实规模下的 8 个问题）
 out/                   静帧、对比图、成片（不进 git）
 ```
@@ -196,7 +197,7 @@ scripts-win\verify.cmd template -Self       # 体检本仓库自己（会跑 exa
 scripts-win\verify.cmd ..\proj -Video ..\proj\out\final-4k.mp4 -Strict -Quiet
 ```
 
-十一步：目录结构 → 环境（doctor）→ 时间轴（check_timing）→ 素材（check_assets）→ 离线素材（check_offline，没有 public/offline/ 就 SKIP）→ 配乐（check_audio）→ 同步（check_sync）→ 静帧（check_stills）→ 排版（probe，逐个 HTML；只覆盖 HTML 样张，TSX 场景没有对应闸门，见下）→ 成片（check_video）→ 编码（fix-encoding，只在 -Self 时跑）。所以默认调用只出 **10 行**，「编码」那行只在 `-Self` 时才出现；每轮结果默认追加进 `out\verify-log.jsonl`（`-NoLog` 关），`retro.cmd` 复盘时靠它数闸门跑了几轮、哪道每轮都 SKIP。
+十三步：目录结构 → 环境（doctor）→ 时间轴（check_timing）→ 质量合同（check_edit_contract）→ 素材（check_assets）→ 离线素材（check_offline，没有 public/offline/ 就 SKIP）→ 配乐（check_audio）→ 同步（check_sync）→ 静帧（check_stills）→ 帧序列（check_frames，没有 out/frames/ 就 SKIP）→ 排版（probe，逐个 HTML；只覆盖 HTML 样张，TSX 场景没有 DOM 排版闸门，见下）→ 成片（check_video）→ 编码（fix-encoding，只在 -Self 时跑）。所以默认调用只出 **12 行**，「编码」那行只在 `-Self` 时才出现；每轮结果默认追加进 `out\verify-log.jsonl`（`-NoLog` 关），`retro.cmd` 复盘时靠它数闸门跑了几轮、哪道每轮都 SKIP，以及同一失败是否连续三轮 / 最近两轮重复。
 
 `-Html` 的三处原来会误导人的地方一并修了：**相对路径**（相对当前目录或体检目录都认，脚本自己转绝对；找不到当场报「找不到 HTML」并列出试过的几个路径，不用等到第 8 步才露馅）；**多个文件**（`-Html a.html,b.html` 逗号隔开，也吃通配符 `-Html 样帧\*.html`——从 `verify.cmd` 调进来时走的是 `powershell -File`，cmd.exe 会把整串当**一个**字符串传，`[string[]]` 参数不会替你按逗号拆，得脚本自己拆）；**目录传错**（体检目录不是片子工程、缺 `timing.json` 或 `src\scenes` 时只打一行提示就 `exit 1`，不再把九道闸门挨个跑一遍刷屏——以前那种情况下真问题「目录指错了」会被几十行连锁报错埋掉）。
 
@@ -360,7 +361,7 @@ npm run sheet           # 拼成 out\sheet.jpg，一张图看完全片
 npm run render       # 1080p，约 30 秒
 npm run render4k     # 4K，约 80 秒
 
-# 7. 交付前体检：一条命令跑完十一道闸门，有 ERROR 就 exit 1
+# 7. 交付前体检：一条命令跑完项目 12 道闸门，有 ERROR 就 exit 1
 #    默认没有成片就判失败（交付体检不是进度体检）；只想看进度加 -NoVideo（-Self 自动开）
 #    每轮结果默认追加进 out\verify-log.jsonl，-NoLog 才关
 scripts-win\verify.cmd .
@@ -370,6 +371,8 @@ scripts-win\retro.cmd -Project .
 ```
 
 npm 被 PowerShell 执行策略拦住时（见 [docs/windows-踩坑记录.md](docs/windows-踩坑记录.md) 第 1 条），用 `npm.cmd run render`。
+
+改质量脚本后跑合成样本回归（不需要真实视频或 ffmpeg）：`python -m unittest discover -s tests -v`；在本工作区先设 `$env:PROMO_TEST_TMP = 'E:\DevSoftWare\DeepSeekWorkSpace\tmp\promo-video-skill'`，临时图片就不会落到系统临时目录。
 
 ### 文案写在哪
 
@@ -409,5 +412,6 @@ npm 被 PowerShell 执行策略拦住时（见 [docs/windows-踩坑记录.md](do
 - 本仓库自有代码 Apache License 2.0（全文见 [LICENSE](LICENSE)，版权与归属见 [NOTICE](NOTICE)）。改协议前的提交仍是 MIT，取旧版本请按当时的协议使用。
 - `examples/self-promo/` 是改协议**之前**拍的实例：成片画面与发布文案里仍写着 MIT，已发布到 B 站，不再重渲染；仓库里的源码按 Apache-2.0 使用，那份画面只当历史记录看。
 - 借鉴自 ai-promo-video-maker（MIT）。抄了结构或代码片段的地方在 `docs/借鉴清单.md` 里标了出处；照抄代码需保留原版权声明。
+- 帧检判据、失败重复约束和节拍可信度处理借鉴自 [fourzkw/dsh-drawai](https://github.com/fourzkw/dsh-drawai)（MIT）；**借鉴时间、commit、行号与移植边界**见 [docs/drawai借鉴记录.md](docs/drawai借鉴记录.md)。
 - 不复制对方 `references/` 的原文，只吸收结构与判定标准，文字全部重写。对方的案例复盘和踩坑记录属于它的实战资产，抄不走。
 - Remotion 只对 3 人以内公司免费；ElevenLabs 免费套餐产物不可商用。本项目的默认路线不依赖这两者的付费能力。

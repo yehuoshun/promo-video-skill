@@ -85,7 +85,7 @@ def detect_grid(env: np.ndarray, hop: float, skip: float = 0.2, pmin: float = 0.
     head = int(round(skip / hop))
     if head:
         env[:head] = 0.0
-    best = (0.0, 0.0, -1.0, 0.0)
+    candidates = []
     for period in np.arange(pmin, pmax + 1e-9, 0.002):
         steps = max(2, int(round(period / hop)))
         hit = len(env) // steps
@@ -96,10 +96,41 @@ def detect_grid(env: np.ndarray, hop: float, skip: float = 0.2, pmin: float = 0.
         scores = totals / np.maximum(counts, 1)
         p = int(np.argmax(scores))
         score = float(scores[p])
-        if score > best[2]:
-            # 置信度：最佳相位比「所有相位的平均值」高多少倍。音频没有明显拍子时这个值接近 1
-            conf = score / max(float(scores.mean()), 1e-9)
-            best = (steps * hop, p * hop, score, conf)
+        second = float(np.partition(scores, -2)[-2])
+        conf = score / max(float(scores.mean()), 1e-9)
+        candidates.append((steps * hop, p * hop, score, conf, second))
+    if not candidates:
+        return 0.0, 0.0, -1.0, 0.0
+
+    # 先找最强梳状峰，再检查整数分频是否真的存在另一组拍点。
+    # 只看最高分会把强弱拍 1/0.2 锁到双倍周期；只看短周期又会把等强拍无限细分。
+    # 长周期的第二相位至少达到主峰 15%，才证明它混进了另一组拍点。
+    best = max(candidates, key=lambda x: (x[2], x[3]))
+    for cand in sorted(candidates, key=lambda x: x[0]):
+        ratio = best[0] / cand[0]
+        if (ratio > 1.1 and abs(ratio - round(ratio)) < 0.02
+                and cand[2] >= best[2] * 0.15 and best[4] >= best[2] * 0.15):
+            best = cand
+    best = best[:4]
+    if best[0] > 0:
+        # best/mean 只是「全曲最亮相位有多突出」，白噪声里从几十个相位挑最大值也可能 >1.5。
+        # 再要求前半段和后半段各自的最亮相位落在同一格；不稳定就把 conf 降到门槛以下。
+        period, phase, score, conf = best
+        steps = max(2, int(round(period / hop)))
+        mid = head + (len(env) - head) // 2
+        half_phases = []
+        for start, stop in ((head, mid), (mid, len(env))):
+            piece = env[start:stop]
+            if len(piece) < steps * 4:
+                half_phases = []
+                break
+            totals = np.array([piece[p::steps].sum() for p in range(steps)])
+            counts = np.array([len(piece[p::steps]) for p in range(steps)], dtype=float)
+            local = int(np.argmax(totals / np.maximum(counts, 1)))
+            half_phases.append((start + local) % steps)
+        if len(half_phases) != 2 or half_phases[0] != half_phases[1]:
+            conf = min(conf, 1.0)
+        best = (period, phase, score, conf)
     return best
 
 
@@ -172,6 +203,8 @@ def main() -> int:
     ap.add_argument("--expect-duration", type=float, help="期望时长（秒），覆盖 timing 里的值")
     ap.add_argument("--tolerance", type=float, default=0.05, help="时长容差，默认 0.05s")
     ap.add_argument("--bpm", type=float, help="声明 BPM（覆盖 timing.json）")
+    ap.add_argument("--min-bpm-confidence", type=float, default=1.5,
+                    help="节拍可信度下限：最佳相位得分/平均相位得分，默认 1.5")
     ap.add_argument("--offset", type=float, help="声明首拍秒数（覆盖 timing.json）")
     ap.add_argument("--narration", action="store_true", help="这段是旁白：允许 1.6s 以内的自然停顿，不查拍子")
     ap.add_argument("--voice", help="人声 wav：检查人声比音乐高多少 dB（给了它也算旁白）")
@@ -179,6 +212,8 @@ def main() -> int:
     ap.add_argument("--png", help="另存一张波形+频谱图")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
+    if not np.isfinite(args.min_bpm_confidence) or args.min_bpm_confidence < 0:
+        ap.error("--min-bpm-confidence 必须是大于等于 0 的有限数")
     narration = bool(args.narration or args.voice)
 
     path = Path(args.audio)
@@ -263,6 +298,11 @@ def main() -> int:
         period, phase, score, conf = detect_grid(env, hop)
         if period <= 0 or score <= 0:
             warns.append("节拍：这段音频太安静或没有明显起音，测不出拍子")
+        elif conf < args.min_bpm_confidence:
+            # 没有稳定网格时，随便挑出的「最佳周期」一样能算出 BPM 和相位，
+            # 但拿它报错只是在罚一段根本没有拍子的音乐。可信才比较，不可信就说明跳过。
+            warns.append(f"节拍可信度不足（conf {conf:.2f} < {args.min_bpm_confidence:g}）："
+                         "这段音频没有稳定拍点，跳过 BPM/相位比对，别拿随机峰值当真")
         else:
             got_bpm = 60.0 / period
             dbpm = got_bpm - float(bpm)
@@ -270,7 +310,8 @@ def main() -> int:
             want = float(offset or 0) % period
             dphase = (phase - want + period / 2) % period - period / 2
             print(f"节拍：声明 {float(bpm):g} BPM / 首拍 {float(offset or 0):.2f}s"
-                  f"，实测 {got_bpm:.1f} BPM / 相位 {phase:.2f}s（偏差 {dbpm:+.1f} BPM、{dphase * 1000:+.0f} ms）")
+                  f"，实测 {got_bpm:.1f} BPM / 相位 {phase:.2f}s（偏差 {dbpm:+.1f} BPM、"
+                  f"{dphase * 1000:+.0f} ms，conf {conf:.2f}）")
             if abs(dbpm) > 2.0:
                 errors.append(f"实测 {got_bpm:.1f} BPM，与 timing.json 的 {float(bpm):g} BPM 差 {dbpm:+.1f}："
                               "画面按 beats 打点会和音乐错开")
