@@ -3,8 +3,8 @@
 # 为什么要有它：到 P6 为止已经有八个闸门（环境、时间轴、素材、配乐、同步、静帧、排版、成片），
 # 但它们分散在 docs 和 AGENTS 的阶段表里，靠人记住「这一步该跑哪三个」。
 # 忘一条就等于没有——所以合成一条，一条命令出结论，任一 ERROR 就 exit 1。
-# 现在串了十一道（多出编码规整、layout 注册校验并进了 check_timing、以及离线渲染素材）。
-# 第 11 道是离线渲染素材（public/offline/）：没有这个目录就 SKIP，老项目不受影响。
+# 现在项目默认十二道、-Self 十三道（多出编码规整、layout 注册校验并进了 check_timing、离线渲染素材、质量合同、帧序列）。
+# 离线渲染素材没有 public/offline/ 就 SKIP，老项目不受影响；质量合同没有 qualityContract 也 SKIP。
 #
 # 用法：
 #   scripts-win\verify.cmd .                      # 体检当前目录这个项目
@@ -311,6 +311,18 @@ if (-not (Test-Path -LiteralPath $timingPath)) {
     Report '时间轴' $v.Status $sw.Elapsed.TotalMilliseconds (VerdictText $v $p) $v.Detail
 }
 
+# ---------- 3b. DeepSeek 质量合同 ----------
+
+if (-not (Test-Path -LiteralPath $timingPath)) {
+    Report '质量合同' 'SKIP' 0 '没有 timing.json'
+} else {
+    $sw.Restart()
+    $p = Invoke-Proc $py @((Join-Path $here 'check_edit_contract.py'), $timingPath)
+    $sw.Stop()
+    $v = Verdict $p
+    Report '质量合同' $v.Status $sw.Elapsed.TotalMilliseconds (VerdictText $v $p) $v.Detail
+}
+
 # ---------- 4. 素材 ----------
 
 $publicDir = Join-Path $root 'public'
@@ -409,6 +421,28 @@ if (-not (Test-Path -LiteralPath $stillsDir)) {
     $sw.Stop()
     $v = Verdict $p
     Report '静帧' $v.Status $sw.Elapsed.TotalMilliseconds (VerdictText $v $p) $v.Detail
+}
+
+# ---------- 7.5 帧序列（黑场/呆帧/闪烁/空白/空画面/压边） ----------
+
+# 静帧只抽每场景两点，抓不到单帧闪烁；成片闸门又只看容器，不读画面。
+# 这道吃 out/frames/ 的连续抽帧；没有目录就 SKIP，不影响老项目。
+# check_frames 的退出码 3 = SKIP，必须单独处理：Verdict 会把非零且无 ERROR 计数的结果判 ERROR。
+$framesDir = Join-Path $root 'out\frames'
+if (-not (Test-Path -LiteralPath $framesDir)) {
+    Report '帧序列' 'SKIP' 0 '没有 out/frames/（stills.cmd . -Step 0.2 -Prefix x 后可用 --dir 指定，或单跑 check_frames --video）'
+} else {
+    $argList = @((Join-Path $here 'check_frames.py'), $root, '--dir', $framesDir)
+    if (Test-Path -LiteralPath $timingPath) { $argList += @('--timing', $timingPath) }
+    $sw.Restart()
+    $p = Invoke-Proc $py $argList
+    $sw.Stop()
+    if ($p.Code -eq 3) {
+        Report '帧序列' 'SKIP' $sw.Elapsed.TotalMilliseconds (($p.Lines | Where-Object { "$_".Trim() } | Select-Object -First 1))
+    } else {
+        $v = Verdict $p
+        Report '帧序列' $v.Status $sw.Elapsed.TotalMilliseconds (VerdictText $v $p) $v.Detail
+    }
 }
 
 # ---------- 8. 排版探针（HTML 样帧） ----------
@@ -583,7 +617,10 @@ if (-not $NoLog) {
             skip    = $skip
             seconds = [math]::Round($swAll.Elapsed.TotalSeconds, 1)
             gates   = @($results | ForEach-Object {
-                [pscustomobject]@{ name = $_.Name; status = $_.Status; detail = $_.Detail; ms = [math]::Round($_.Ms, 1) }
+                $logDetail = if ($_.Status -eq 'ERROR' -and $_.Lines.Count) {
+                    ($_.Lines -join ' | ')
+                } else { $_.Detail }
+                [pscustomobject]@{ name = $_.Name; status = $_.Status; detail = $logDetail; ms = [math]::Round($_.Ms, 1) }
             })
         }
         $json = $entry | ConvertTo-Json -Depth 6 -Compress

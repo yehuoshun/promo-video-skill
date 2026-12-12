@@ -236,7 +236,40 @@ def gate_facts(root: Path) -> dict:
         n for n in names
         if all(g.get("status") == "SKIP" for r in runs for g in (r.get("gates") or []) if g.get("name") == n)
     )
-    return {"runs": runs, "red": red, "skips": skips, "never": never, "names": names, "path": p}
+
+    # 同一「闸门 + 失败原因」连续出现才算没修掉。只比闸门名会把不同错误串成假重复；
+    # detail 先压掉空白，避免 PowerShell 换行让同一原因换了指纹。
+    histories: dict[tuple[str, str], list[int]] = {}
+    details: dict[tuple[str, str], str] = {}
+    for ri, r in enumerate(runs, start=1):
+        for gate in r.get("gates") or []:
+            if gate.get("status") != "ERROR":
+                continue
+            name = str(gate.get("name") or "")
+            detail = " ".join(str(gate.get("detail") or "").split())
+            # 旧版 verify 只写「1 个错误」，没有原因，不能据此声称两轮同因。
+            if re.fullmatch(r"\d+ 个错误", detail):
+                continue
+            key = (name, detail)
+            histories.setdefault(key, []).append(ri)
+            details[key] = detail
+    repeated = []
+    for (name, detail), rounds in histories.items():
+        consecutive = 0
+        trigger = None
+        prev_ri = None
+        for ri in rounds:
+            consecutive = consecutive + 1 if prev_ri is not None and ri == prev_ri + 1 else 1
+            prev_ri = ri
+            if consecutive >= 3 and trigger is None:
+                trigger = ri
+        last_two = len(rounds) >= 2 and rounds[-2:] == [len(runs) - 1, len(runs)]
+        if trigger is not None or last_two:
+            repeated.append({"gate": name, "detail": details[(name, detail)],
+                             "rounds": rounds, "trigger": trigger, "last_two": last_two})
+    repeated.sort(key=lambda x: (x["trigger"] or 10**9, x["gate"], x["detail"]))
+    return {"runs": runs, "red": red, "skips": skips, "never": never, "names": names,
+            "path": p, "repeated": repeated}
 
 
 # ---------------- 施工（git） ----------------
@@ -456,8 +489,20 @@ def build_md(root: Path, prev_answers: list[str] | None = None) -> tuple[str, di
                 " —— SKIP 不等于通过：这几道一次都没真跑过，它们本该拦的问题这个项目没人拦")
         else:
             add("- 从没真跑过的闸门：无（每一道至少真跑过一次）")
-        if len(g["names"]) < 10:
-            add(f"- 日志里只有 {len(g['names'])} 道闸门（当前清单 10 道，`-Self` 时 11 道）—— 这个工程的 verify 可能偏旧")
+        if g["repeated"]:
+            add("- **同一问题还没修掉**：")
+            for item in g["repeated"]:
+                detail = item["detail"] or "（该轮没有记录失败原因）"
+                add(f"  - `{item['gate']}`：{detail}（红在第 "
+                    + "/".join(str(x) for x in item["rounds"]) + " 轮）")
+                if item["trigger"] is not None:
+                    add(f"    - 第 {item['trigger']} 轮已连续三次同指纹：停止重跑同一个动作，换修复假设或请人判断")
+                if item["last_two"]:
+                    add("    - 最近两轮仍是同一指纹：下一轮前先写清改了什么，禁止只重跑碰运气")
+        else:
+            add("- 同一问题连续三轮 / 最近两轮重复：无")
+        if len(g["names"]) < 12:
+            add(f"- 日志里只有 {len(g['names'])} 道闸门（当前清单 12 道，`-Self` 时 13 道）—— 这个工程的 verify 可能偏旧")
         add("")
         add("| 轮次 | 时间 | 通过 | 警告 | 失败 | 跳过 | 红的闸门 |")
         add("|---|---|---|---|---|---|---|")
@@ -496,7 +541,8 @@ def build_md(root: Path, prev_answers: list[str] | None = None) -> tuple[str, di
     add("")
 
     facts = {"project": root.name, "duration": f["duration"], "runs": len(g["runs"]),
-             "never": g["never"], "red": dict(g["red"]), "first": g["runs"][0] if g["runs"] else None,
+             "never": g["never"], "red": dict(g["red"]), "repeated": g["repeated"],
+             "first": g["runs"][0] if g["runs"] else None,
              "published": pub_rows, "answered": sum(1 for x in ans if x)}
     return "\n".join(L) + "\n", facts
 
@@ -518,6 +564,8 @@ def ledger_line(facts: dict) -> str:
         bits.append("红过：" + "、".join(facts["red"]))
     if facts["never"]:
         bits.append("从没真跑过：" + "、".join(facts["never"]))
+    if facts.get("repeated"):
+        bits.append("待换假设：" + "、".join(x["gate"] for x in facts["repeated"]))
     return f"{head}：{' · '.join(bits)}　→ 根因：待填；已加的闸门：待填"
 
 

@@ -24,7 +24,7 @@
 
 ## 十二个阶段
 
-整张表是 0（准备）到 11（改版）共 12 行：0 是开工前的环境体检、1–10 是主流程、11 是交付后的下一版，所以对外常说「十一道闸门 / 十个主流程阶段」——别再把表行数说成十一个。
+整张表是 0（准备）到 11（改版）共 12 行：0 是开工前的环境体检、1–10 是主流程、11 是交付后的下一版。工作流阶段数与交付体检闸门数不是一回事：当前 `verify` 默认 12 道、`-Self` 13 道——别再把表行数说成十一道。
 
 | # | 阶段 | 产出 | 出口条件 |
 |---|---|---|---|
@@ -33,11 +33,11 @@
 | 2 | 需求问询 ★人 | `需求确认.md`、样帧 | 用户回复「开始」；HTML 样帧过 `probe.cmd` 0 ERROR |
 | 3 | 建工程 | 项目骨架 | `scripts-win\new-project.cmd` 建好、`npm run render` 出得片 |
 | 4 | 素材盘点 | `public/`、素材清单 | `check_assets.py` 无 ERROR，真实截图 ≥8 张且源图宽 ≥ 显示宽×2 |
-| 5 | 配乐与节拍 | `public/bgm.wav`、`timing.json` 的 `audio` 段 | `check_audio.py public/bgm.wav --timing timing.json` 无 ERROR：BPM 差 ≤2、相位差 ≤60ms |
-| 6 | 分镜与场景 | `timing.json`、`src/scenes/` | `check_timing.py` 无 ERROR + `check_sync.py` 无 ERROR（字幕/旁白/画面同一份时间） |
+| 5 | 配乐与节拍 | `public/bgm.wav`、`timing.json` 的 `audio` 段 | `check_audio.py public/bgm.wav --timing timing.json` 无 ERROR：节拍可信度达到门槛时，BPM 差 ≤2、相位差 ≤60ms；可信度不足只 WARN，不拿不稳定测量硬判 |
+| 6 | 分镜与场景 | `timing.json`、`src/scenes/` | `check_timing.py` 无 ERROR + `check_edit_contract.py` 无 ERROR + `check_sync.py` 无 ERROR（字幕/旁白/画面同一份时间；每段有 purpose/claim/evidence/fallback） |
 | 7 | 配音与字幕（可选） | `public/vo/*.wav`、`voiceLines` | `gen_vo.py` 逐句合成后 `check_sync.py` 无 ERROR：句子不越场景、字幕不撞车；无旁白就跳过，直接进 8 |
 | 8 | 静帧审查 | `out/stills/`、`out/sheet.jpg` | `npm run stills` 截、`check_stills.py` 无 ERROR + 校验清单 B 层全勾（`probe.cmd` 只量 HTML，Remotion 画面没有 DOM 可量，裁字/变形这条得靠静帧肉眼） |
-| 9 | 渲染交付 | `out/final-4k.mp4` | `scripts-win\verify.cmd .` 0 失败（含 check_video 0 ERROR）+ 校验清单 C 层全勾 |
+| 9 | 渲染交付 | `out/final-4k.mp4` | `scripts-win\verify.cmd .` 0 失败（含 check_video 0 ERROR；黑场、呆帧、压边这类连续帧问题另跑帧序列检查，见下）+ 校验清单 C 层全勾 |
 | 10 | 发布包装 | `publish.json`、`publish.local.json`、`发布物料.md`、三平台封面 | `python scripts-win\check_publish.py -Project .` 无 ERROR：三平台标题不超字数、tag 数量在区间、封面与视频比例对、文案里的数字与 `timing.json` 一致。**发布链接、账号、播放数据是个人数据，不进仓库**：只在工程根的本机文件 `publish.local.json`（和 `发布记录.local.md`）里写，这两个名字被 `.gitignore` 挡住；`发布物料.md` 与 `复盘.md` 里只出现「哪家平台已发布」，不出现链接与时刻 |
 | 11 | 改版 | 新版本 | `复盘.md` 已写（`scripts-win\retro.cmd -Project .`，复盘先于改版）；改动写进 `需求确认.md` 的修改记录 |
 
@@ -84,12 +84,14 @@ npm run stills     # 批量  → out/stills/（每场景 35%/85% + 首尾帧，-
 npm run check:stills   # 相邻帧差值：< 0.05 渲了同一帧，< 0.6 那段没动
 npm run sheet      # 拼图  → out/sheet.jpg，一张图看完全片
 npm run studio     # 浏览器实时预览
-scripts-win\verify.cmd .   # 交付前体检：十一道闸门一次跑完，有 ERROR 就 exit 1
-#   （默认没有成片就判失败；只想看进度加 -NoVideo，-Self 自动开。每轮结果默认追加进 out/verify-log.jsonl，-NoLog 关，复盘靠它数闸门历史。编码闸门只在 -Self 时跑，项目体检实出 10 行）
+scripts-win\verify.cmd .   # 交付前体检：项目默认 12 道（-Self 13 道），有 ERROR 就 exit 1
+#   （默认没有成片就判失败；只想看进度加 -NoVideo，-Self 自动开。每轮结果默认追加进 out/verify-log.jsonl，-NoLog 关，复盘靠它数闸门历史，也会指出连续三轮 / 最近两轮同一失败——这时先换修复假设，别只重跑。编码闸门只在 -Self 时跑，项目体检实出 12 行）
 python scripts-win\check_publish.py -Project .          # 发布物料体检：标题字数、tag 数量、封面比例、文案数字对账
 python scripts-win\check_publish.py -Project . --write   # 按 publish.json 生成 发布物料.md（md 别手改）
 scripts-win\retro.cmd -Project .            # 复盘：自动填事实 + 三个问题 → 复盘.md（可选：加 -Yuque 才同步到本机配置的语雀知识库，不加不碰网络）
 ```
+
+**连续帧黑场 / 呆帧 / 压边**：逐帧序列用 `scripts-win\check_frames.cmd .`；默认读 `out/frames/`，至少 3 帧，没序列就是 SKIP，不是通过。没有 ffmpeg 时用 `stills.cmd . -Step 0.2 -Prefix x` 生成序列，再 `check_frames.cmd . -Dir out/stills -Pattern "x*.png" -Step 0.2`（稀疏抽样只能抓被抽到的闪烁）。`check_stills` 与 `check_motion` 仍要跑，三者职责不同。
 
 时间只改 `timing.json`；**文案也只改它**（`scenes[].onscreen`，槽位见 `src/lib/timing.ts` 的 `OnscreenMap`）；场景在 `src/scenes/`（只管布局和动效，不写字）；配色在 `src/lib/theme.ts`；动效函数在 `src/lib/anim.ts`。
 **声音也读 `timing.json`**：`audio.bgm/volume/fadeIn/fadeOut/sfx[].at`，组件在 `src/Soundtrack.tsx`。配乐不找素材、用 `scripts-win\gen_music.py` 按 BPM 合成（版权干净、可复现）；旁白用 `scripts-win\say.cmd` 离线合成。
@@ -98,7 +100,7 @@ scripts-win\retro.cmd -Project .            # 复盘：自动填事实 + 三个�
 Lottie 素材的动画必须**铺满整段**（`op` 与末个 keyframe 落到段尾附近），morph 要回环或让后段仍有变化——否则整段末尾是死画面，而 `check_stills` 每场景只比 35%/85% 两帧、抓不到（要量就用 `scripts-win\check_motion.cmd <帧目录>`，尾段/运动段中位数比 < 0.3 直接报 ERROR；`out/stills` 这类静帧目录直接传目录也行——没给 `--segments` 时同尺寸、每组稀疏、帧号集合相同或互不相交的多个前缀会合并成一批（分场景截帧就是这样），帧对只在前缀内算；**每个场景至少截 2 个时间点**——只有 1 点等于一对帧都比不了，直接 ERROR（不是通过）；`--seg-frames` 与静帧目录互斥（给了就 exit 2，它按连续序列切）；给了 `--segments` 就按序列口径严格判、混进来的带编号文件一律 ERROR；只声明部分段要加 `--allow-partial`，不加以外的帧判 ERROR；段内缺帧、段边界给错、「比值算不出且尾段几乎没动」也判 ERROR；退出码 2 是参数/环境错，不是画面错）（2026-11-14 实测：Lottie 段尾相邻帧差掉到运动段的 1/29，1.5 秒完全静止；素材重画 + morph `pingPong` 修完后段尾/运动段中位数比 0.973 / 0.996，量法与数字见 `docs/效果扩容方案.md` 第 11 节）。
 **计数、扫光这类「一次性动作」同理**：默认 `duration` 是按 1~2 秒的小动画调的，套进 3 秒的段就会后 1.5 秒站住（2026-11-15 实测样板间段 2 尾段/运动段比值 0.027、段 4 静止帧对 80/89）；要么拉长铺满整段，要么段内错相重复。注意比值判据有盲区——运动段本身几乎不动时比值天然 ≈1，那种情况看「静止帧对 N/M」那行信息。
 要动效先拼现成的，不够再往 `anim.ts` 加纯函数——不要引入会自己跑的动画库。
-**外部渲染器出的帧（Manim / Blender / Synfig 这类）走离线通道**：`scripts-win\render-offline.cmd <项目> <片段名> -Frames N -Width W -Height H -DisplayWidth w -DisplayHeight h -Renderer <exe> -Args "..." -Source ... -License ...`，产物统一成 `public/offline/<片段名>/frame_0000.png` + `meta.json`（记来源与授权；帧不进 git，meta.json 必须进——授权留痕只有它）。第 11 道闸门（这个编号沿用方案文档，`verify` 的清单里它排第 5 行「离线素材」，最后一行「编码」才是第 11 行）`check_offline.py` 查：帧号从 0000 连续、每帧尺寸严格等于 meta、出图宽高都 ≥ 布局显示尺寸的 2 倍（不然 4K 放大会糊；倍率可调，渲染侧 `-MinRatio`、闸门 `--min-size-ratio`，两边要传一致）、体积上限、`license`/`source` 非空；项目里没有 `public/offline/` 就 SKIP。
+**外部渲染器出的帧（Manim / Blender / Synfig 这类）走离线通道**：`scripts-win\render-offline.cmd <项目> <片段名> -Frames N -Width W -Height H -DisplayWidth w -DisplayHeight h -Renderer <exe> -Args "..." -Source ... -License ...`，产物统一成 `public/offline/<片段名>/frame_0000.png` + `meta.json`（记来源与授权；帧不进 git，meta.json 必须进——授权留痕只有它）。`check_offline.py` 查：帧号从 0000 连续、每帧尺寸严格等于 meta、出图宽高都 ≥ 布局显示尺寸的 2 倍（不然 4K 放大会糊；倍率可调，渲染侧 `-MinRatio`、闸门 `--min-size-ratio`，两边要传一致）、体积上限、`license`/`source` 非空；项目里没有 `public/offline/` 就 SKIP。
 
 **入场只准用 `enter(frame, at, role)`**，role 四选一：`quiet`（小字 333ms/12px）、`body`（正文卡片 467ms/24px）、`head`（大字 467ms/44px）、`stage`（大容器 667ms/88px）。别在场景里写 `ramp(frame, x, 14, {from: 46})` 这种手算帧数——那正是三个场景节奏各不一样的原因。要「有重量」的落地（卡片、按钮、大标题）传 `{ fps, feel: "spring" }`；正文小字别用，12–24px 的小位移上的过冲肉眼看不见，只会让笔画发虚。
 
